@@ -3,61 +3,79 @@ import re
 from collections import defaultdict
 
 QUALITY = re.compile(r"\b(2160p|1440p|1080p|720p|576p|480p|360p|4k)\b", re.I)
-EPISODE = re.compile(r"\bS(\d{1,2})\s*[-._ ]*\s*E(?:P)?\s*(\d{1,4})\b", re.I)
-TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|@\w+")
+TAGS = re.compile(r"\[[^\]]*\]?|@\w+")
 EXT = re.compile(r"\.(mkv|mp4|avi|mov|webm|zip|rar|7z|srt|ass)$", re.I)
+# Matches "S01E02", "S-01 - E02", "Ep - 001", "- E01", "E52" and "- 027 -".
+EPISODE = re.compile(
+    r"(?:\bS\s*-?\s*(\d{1,2})\s*[-._ ]*\s*E(?:P)?|\bEP\s*[-.]?|\bE|\s-(?=\s*\d+\s*(?:-|$)))"
+    r"\s*(\d{1,4})\b(?!\s*\))", re.I)
+# Different names used for the same show (spaces removed, lowercase).
+ALIASES = {
+    "rankingofkingsthetreasurechestofcourage": "rankingofkings",
+    "thelegendofvoxmachina": "legendofvoxmachina",
+}
 
 
 def clean(text):
-    return " ".join(re.sub(r"[\W_]+", " ", text).lower().split())
+    return "".join(re.sub(r"[\W_]+", " ", text).lower().split())
+
+
+def strip_name(name):
+    base = EXT.sub("", name.strip())
+    return " ".join(QUALITY.sub(" ", TAGS.sub(" ", base)).split()).strip(" -")
 
 
 def parse(name):
-    """Return (episode_key, quality). The key ignores quality and tags."""
-    base = EXT.sub("", name.strip())
-    found = QUALITY.search(base)
-    quality = found.group(1).lower() if found else ""
-    episode = EPISODE.search(base)
-    if episode:
-        title = clean(TAGS.sub(" ", base[:episode.start()]))
-        return (title, int(episode.group(1)), int(episode.group(2))), quality
-    title = clean(QUALITY.sub(" ", TAGS.sub(" ", base)))
-    return (title or clean(base), None, None), quality
+    """Return (title, season or None, episode or None). Quality and tags are ignored."""
+    base = strip_name(name)
+    match = EPISODE.search(base)
+    if not match:
+        title = clean(base)
+        return ALIASES.get(title, title), None, None
+    title = clean(base[:match.start()])
+    season = int(match.group(1)) if match.group(1) else None
+    return ALIASES.get(title, title), season, int(match.group(2))
 
 
-def group(files):
-    """files: iterable of (name, link)."""
+def group(files, absolute):
     result = defaultdict(list)
     for name, link in files:
-        key, quality = parse(name)
-        result[key].append((quality, name, link))
+        title, season, episode = parse(name)
+        if title in absolute:
+            season = None
+        elif season is None and episode is not None:
+            season = 1
+        result[(title, season, episode)].append((name, link))
     return result
 
 
 def build_report(source, mine):
-    src, dst = group(source), group(mine)
+    # A show numbered without seasons anywhere is compared by episode number only.
+    absolute = {t for t, s, e in (parse(n) for n, _ in source + mine)
+                if s is None and e is not None}
+    src, dst = group(source, absolute), group(mine, absolute)
     extra, missing, dupes = [], [], []
     for key in sorted(set(src) | set(dst), key=str):
         a, b = src.get(key, []), dst.get(key, [])
-        if len(b) > len(a):
-            extra.append((len(b) - len(a), len(a), b))
-        elif len(a) > len(b):
-            missing.append((len(a) - len(b), len(b), a))
-        by_quality = defaultdict(list)
-        for item in b:
-            by_quality[item[0]].append(item)
-        dupes += [v for v in by_quality.values() if len(v) > 1]
+        extra += b[len(a):]
+        missing += a[len(b):]
+        same_name = defaultdict(list)
+        for name, link in b:
+            same_name[strip_name(name).lower()].append((name, link))
+        for label, copies in same_name.items():
+            if len(copies) > 1:
+                originals = [f for f in a if strip_name(f[0]).lower() == label]
+                dupes.append((copies, originals or a))
 
-    lines = [f"Source files: {sum(map(len, src.values()))}",
-             f"Your files: {sum(map(len, dst.values()))}", ""]
-    for title, rows, other in (("EXTRA IN YOUR CHANNEL", extra, "source"),
-                               ("MISSING FROM YOUR CHANNEL", missing, "yours")):
-        lines.append(f"=== {title} ({sum(r[0] for r in rows)}) ===")
-        for diff, other_count, items in rows:
-            lines.append(f"{diff} more here ({other} has {other_count}):")
-            lines += [f"  {n}  {l}" for _, n, l in items]
-        lines.append("")
+    lines = [f"Source files: {len(source)}", f"Your files: {len(mine)}", ""]
+    for title, items in (("EXTRA IN YOUR CHANNEL", extra),
+                         ("MISSING FROM YOUR CHANNEL", missing)):
+        lines.append(f"=== {title} ({len(items)}) ===")
+        lines += [f"  {n}  {l}" for n, l in items] + [""]
     lines.append(f"=== DUPLICATES IN YOUR CHANNEL ({len(dupes)} groups) ===")
-    for items in dupes:
-        lines += [f"  {n}  {l}" for _, n, l in items] + [""]
+    for copies, originals in dupes:
+        lines.append("Yours:")
+        lines += [f"  {n}  {l}" for n, l in copies]
+        lines.append("Source:")
+        lines += [f"  {n}  {l}" for n, l in originals] + [""]
     return "\n".join(lines)
