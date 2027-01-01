@@ -1,6 +1,6 @@
-# Channel Duplicate Checker Bot
+# Channel Photo Checker Bot
 
-Compares two Telegram channels by file name and reports extra, missing and duplicate files.
+Compares two Telegram channels by image and caption and reports missing and extra photos.
 It does not download or delete anything.
 
 ## Deploy on Railway

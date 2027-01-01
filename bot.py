@@ -42,15 +42,11 @@ async def scan(chat_id, last_id, label, status):
                 break
             except FloodWait as wait:
                 await asyncio.sleep(wait.value + 1)
-        for m in messages:
-            media = m.document or m.video
-            if not media:
-                continue
-            name = media.file_name or (m.caption or "").split("\n")[0] or f"unnamed {m.id}"
-            files.append((name, m.link))
+        files += [(m.photo.file_unique_id, m.caption or "", m.link)
+                  for m in messages if m.photo]
         if (start // 200) % 10 == 0:
             try:
-                await status.edit_text(f"Scanning {label}: {ids[-1]}/{last_id}, {len(files)} files")
+                await status.edit_text(f"Scanning {label}: {ids[-1]}/{last_id}, {len(files)} photos")
             except Exception:
                 pass
         await asyncio.sleep(1)
@@ -87,7 +83,7 @@ async def collect(_, message):
                 f"Scan failed: {error}\nCheck that I am admin in both channels, then /reset.")
         report = io.BytesIO(build_report(a, b).encode("utf-8"))
         report.name = "report.txt"
-        await message.reply_document(report, caption=f"Source: {len(a)} files\nYours: {len(b)} files")
+        await message.reply_document(report, caption=f"Source: {len(a)} photos\nYours: {len(b)} photos")
 
 
 async def main():
